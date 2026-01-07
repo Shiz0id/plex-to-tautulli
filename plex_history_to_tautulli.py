@@ -306,31 +306,56 @@ def main():
     libraries = {l.key: l for l in fetch_plex_libraries()}
     # Fetch the following based on the libraries
     medias: list[PlexMedia] = []
+    movie_count = 0
+    show_count = 0
+    music_count = 0
+    
+    print("Fetching media from libraries...")
     for library in libraries.values():
+        print(f" -> Found Library: '{library.title}' (Type: {library.type_})")
         # Fetch all plex movies
         if library.type_ == 'movie':
             data = fetch_movie_media(library)
             medias.extend(data)
+            movie_count += len(data)
         # Fetch all plex tv shows
         elif library.type_ == 'show':
             data = fetch_show_media(library)
             medias.extend(data)
+            show_count += len(data)
         # Fetch all plex music
         elif library.type_ == 'artist':
             data = fetch_music_media(library)
             medias.extend(data)
+            music_count += len(data)
+            
+    print(f"Fetched Media: {movie_count} Movies, {show_count} Episodes, {music_count} Tracks")
+    
     media_dict: dict[str, PlexMedia] = {m.rating_key: m for m in medias}
     # Fetch all plex session history
+    print("Fetching history...")
     history = fetch_plex_history()
+    print(f"Fetched {len(history)} history items.")
+    
     # For each session history entry
     inserts: list[tuple[PlexHistory, PlexMedia, PlexDevice, TautulliUser]] = []
+    skipped_media = 0
+    skipped_user = 0
+    
     for hist in history:
         # Find the matching media
         # TODO: Try and use medias to look this up
         if hist.rating_key is None:
             print(f'No rating key for {hist.history_key}, skipping')
             continue
+            
         media = media_dict.get(hist.rating_key)
+        if media is None:
+             skipped_media += 1
+             if skipped_media <= 10:
+                 print(f"(!) Media not found for rating_key={hist.rating_key} type={hist.type_} title='{hist.title}'")
+             continue
+
         # Find the matching device
         device = devices.get(hist.device_id)
         # Find the matching user and map to tautulli ID
@@ -339,11 +364,15 @@ def main():
             plex_user = plex_users.get(hist.account_id)
             tautulli_user = tautulli_users_by_username.get(plex_user.name)
             if tautulli_user is None:
-                print(f'Unable to find user for {hist.title}, skipping')
-                print(hist.__dict__)
+                skipped_user += 1
+                if skipped_user <= 5:
+                    print(f'(!) Unable to find user for {hist.title}')
+                # print(hist.__dict__)
                 continue
             user = tautulli_user
         inserts.append((hist, media, device, user))
+
+    print(f"Processing complete. Inserting {len(inserts)} items. Skipped {skipped_media} due to missing media, {skipped_user} due to missing user.")
     insert_history(inserts)
 
 def fetch_plex_users() -> list[PlexUser]:
@@ -471,7 +500,7 @@ def fetch_plex_history() -> list[PlexHistory]:
     """Fetches all the history from the plex server."""
     resp = r.get(f'{PLEX_URL}/status/sessions/history/all?{PLEX_TOKEN}&limit=100000')
     xml = Soup(resp.text, 'xml')
-    return [PlexHistory(**h.attrs) for h in xml('Video')]
+    return [PlexHistory(**h.attrs) for h in xml.find_all(['Video', 'Track'])]
 
 def insert_history(histories: list[tuple[PlexHistory, PlexMedia, PlexDevice, TautulliUser]]):
     """Inserts the histories into the plex_to_tautulli.db file"""
